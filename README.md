@@ -1,191 +1,65 @@
 # VPNLens
 
-VPNLens explains what local datasets support about an IPv4 address: estimated
-location, the longest matching routing prefix, ASN organizations, and VPN, Tor,
-or proxy associations with source provenance and freshness.
+Look up an IPv4 address and see what public data says about it: rough location, which network announces it and who owns that network, and whether it shows up on VPN, Tor or proxy lists. Every answer says where it came from and how old it is. In progress.
 
-This portfolio project demonstrates ingestion, PostgreSQL network indexing,
-longest-prefix matching, immutable evidence history, transactional publication,
-and a read-only API connected to a React interface. **Unknown means incomplete
-evidence, not confirmed non-VPN.**
+![VPNLens lookup](docs/screenshots/public-demo-desktop.jpg)
 
-## Implemented
+**Unknown means not enough evidence, not "not a VPN".**
 
-- Indexed country and city lookup from IP2Location LITE DB11 or DB-IP City Lite.
-  Use [DB-IP City Lite for the public demo](docs/public-demo.md#db-ip-geolocation-for-public-use).
-- CAIDA RouteViews longest-prefix lookup, preserving tied origin groups and
-  unmapped ASN members; CAIDA organization records nested under each group.
-- Local public VPN-server and Tor-exit lists with separate association statuses.
-- Opt-in extended evidence: VPN Gate hosts, reviewed provider DNS names, and
-  X4B CIDRs clearly separated as weak network inference.
-- Manual exit recording/import with separate review, original observation
-  expiry, VPN/proxy separation, and private receipts excluded from public output.
-- FastAPI lookup, streaming-policy decisions, visitor IP, source freshness,
-  health, OpenAPI, and explicit-snapshot CLI.
-- Compact React connection checker with manual search, optional evidence details,
-  and copyable lookup JSON. The result shows IP location and origin groups.
-- Validated refresh, unchanged-content handling, retained history, local-file
-  inputs, a macOS refresh scheduler, and PostgreSQL-backed regression tests.
+## What it does
 
-## System and data flow
+- **Location** from IP2Location LITE DB11 or DB-IP City Lite.
+- **Routing and owner.** Longest-prefix match on CAIDA RouteViews, then the ASN's organization from CAIDA AS Organizations.
+- **VPN, Tor and proxy evidence** from public VPN server lists and Tor exit lists. Optional extra sources (VPN Gate, reviewed provider DNS names, X4B ranges) are kept separate and labelled as weaker.
+- **Manual exit measurements.** Record the exit IP of a VPN you connect to, review it, publish it. Each measurement expires 24 hours after it was taken.
+- **API, CLI and web page.** FastAPI with OpenAPI docs, a JSON CLI, and a React page that checks your own connection.
+
+Lookups only read the local database. Nothing calls an external detection API at request time.
+
+## How it works
 
 ```mermaid
 flowchart LR
-    CORE["Authorized IP2Location + CAIDA files"] --> LOAD["Validate, transform, commit per dataset"]
-    LEGACY["Public VPN and Tor lists"] --> LLOAD["Validate and publish legacy batch"]
-    PUBLIC["Extended HTTP feeds + reviewed DNS names"] --> COLLECT["Archive candidates"]
-    COLLECT --> VALIDATE["Offline validation"]
-    VALIDATE --> PUBLISH["Atomic extended publication"]
-    MANUAL["Manual exit capture or import"] --> REVIEW["Separate manual review"]
-    REVIEW --> ELIGIBLE["Validate approval + original expiry"]
-    LOAD --> DB[("Local PostgreSQL snapshots and evidence")]
-    LLOAD --> DB
-    PUBLISH --> DB
-    ELIGIBLE --> DB
-    DB --> READ["Read-only local SQL"]
-    READ --> API["FastAPI"]
-    READ --> CLI["JSON CLI"]
-    API --> UI["React interface / HTTP clients"]
+  SRC[IP2Location, CAIDA,<br/>VPN and Tor lists] --> LOAD[Validate and load<br/>each dataset]
+  MAN[Manual exit<br/>measurements] --> REV[Review]
+  LOAD --> DB[(PostgreSQL<br/>snapshots + evidence)]
+  REV --> DB
+  DB --> API[FastAPI / CLI]
+  API --> UI[React page]
 ```
 
-Collectors use HTTP or DNS at collection time. Ordinary lookups read only local
-PostgreSQL data; they make no request-time external scoring or detection API call.
-Location, routing, ownership, and evidence have independent snapshot dates.
+A refresh validates each source and commits it on its own. A source that fails validation is dropped and the previous snapshot stays. Old snapshots are kept, so every result can be traced to the data it came from.
 
-## What the evidence means
+## What a match means
 
-| Evidence | Supported interpretation | Limit |
-| --- | --- | --- |
-| Public VPN/Tor list | Listed infrastructure or Tor exit association | Partial coverage; not proof of an individual user's activity |
-| Reviewed provider DNS | Dated hostname-to-IP association | Explicit reviewed names only; not a complete provider inventory |
-| X4B CIDR inference | Possible VPN-network association | Cannot establish a direct VPN endpoint or positive VPN status alone |
-| Approved exit measurement | Dated VPN or proxy exit association | Original measurement expires; provider labels require operator review |
-| Location / ASN / hosting | Geographic estimate and network context | Cannot establish VPN use or residential proxy status |
+| Evidence | Means | Does not mean |
+|---|---|---|
+| Public VPN or Tor list | This IP is listed as VPN infrastructure or a Tor exit | That a particular person is using a VPN |
+| Reviewed provider DNS | This hostname pointed to this IP on that date | That the provider list is complete |
+| X4B range | The IP is in a range linked to VPNs | That this IP is a VPN endpoint |
+| Approved exit measurement | This IP was a VPN or proxy exit when measured | Anything after 24 hours |
+| Location, ASN, hosting | Where the IP probably is and who runs the network | VPN use or residential proxy status |
 
-```mermaid
-flowchart TD
-    IP["IPv4 lookup"] --> LOCAL["Local location + longest prefix + ASN owners"]
-    IP --> MATCH["Match committed evidence"]
-    MATCH --> DIRECT["Fresh direct VPN evidence"]
-    MATCH --> TOR["Fresh Tor list match"]
-    MATCH --> PROXY["Fresh approved proxy exit"]
-    MATCH --> NETWORK["Network inference only"]
-    DIRECT --> VPN["VPN listed / direct association"]
-    TOR --> TORRESULT["Tor listed"]
-    PROXY --> PROXYRESULT["Proxy listed; VPN remains independent"]
-    NETWORK --> WEAK["Possible network association; VPN unknown"]
-    MATCH --> MISSING["Missing or stale qualifying evidence"]
-    MISSING --> UNKNOWN["Unknown; retain stale matches visibly"]
-```
+## Run it
 
-Public source checks remain fresh through 48 hours; this is our check time, not
-the publisher's observation time. Exit observations expire at exactly 24 hours
-from the original measurement; rechecking, importing, or approving cannot renew
-that expiry. Browser imports are operator-attested, not recorder-verified.
-Residential proxy status remains **unknown**, including when an operator reports
-an unverified residential, mobile, or datacenter pool claim.
-
-## Run locally
-
-Tested toolchain: Python 3.12, PostgreSQL 18, Node.js 22.23.3+, React, TypeScript, Vite.
-For a new installation, create a local environment and database:
+Python 3.12, PostgreSQL 18, Node.js 22. You need an IP2Location DB11 IPv4 file.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.lock
-cp .env.example .env
+cp .env.example .env          # DATABASE_URL, IP2LOCATION_CSV
 createdb vpn_lens
-```
-
-Set `DATABASE_URL` in local `.env`. Preserve existing configuration on an existing
-installation. Obtain an authorized IP2Location DB11 IPv4 CSV/ZIP and configure
-`IP2LOCATION_CSV`, or follow the [monthly download setup](docs/monthly-ip2location.md).
-Keep credentials and datasets out of Git. Then initialize, refresh, and build:
-
-```bash
 python -m vpnlens.setup
 python -m vpnlens.refresh
-npm --prefix frontend ci
-npm --prefix frontend run build
+npm --prefix frontend ci && npm --prefix frontend run build
 python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
-```
-
-Refresh may download public datasets; it requires network access. Initialization
-preserves existing rows and rejects incompatible schemas. The API requires loaded
-core datasets for readiness. Open the [local interface](http://127.0.0.1:8000) or
-[interactive API docs](http://127.0.0.1:8000/docs). Example:
-
-```bash
 curl http://127.0.0.1:8000/v1/lookup/8.8.8.8
-curl http://127.0.0.1:8000/v1/access-decision/8.8.8.8
 ```
 
-The response retains the requested IP, selected snapshot provenance, tied routing
-results, nested `asn_owners`, and `security`. `/v1/sources` reports loaded source
-records and freshness; `/health/ready` reports availability.
-See [frontend setup](docs/frontend-verification.md#run-the-interface) for dev mode.
-
-The page checks `GET /v1/connection` and fills the search field with the detected
-IPv4. On localhost, automatic detection uses ipify when the backend only sees
-loopback. **About** lets you disable this fallback. Manual search remains available.
-The new decision routes return `{lookup, decision}` and never call an external
-detector. The demo allows unknown connections while preserving uncertainty;
-fresh qualifying evidence can recommend restricting playback. See
-[connection flow, policy and proxy trust](docs/public-demo.md) before hosting.
-[Implementation verification and screenshots](docs/public-demo-verification.md) record local results and limits.
-
-To investigate a missed VPN match, select **Compare VPN**, toggle
-the VPN, then select **Recheck**. The page compares the observed IPv4, routing,
-location, and evidence. The baseline stays in the open tab.
-
-Extended evidence defaults to `VPNLENS_EXTENDED_EVIDENCE=false`. Its explicit
-additive migration is `python -m vpnlens.setup --extended-evidence`; review the
-[activation and publication procedure](docs/public-evidence.md#opt-in-local-lookup-and-publication)
-before enabling it. Setting the flag back to `false` and restarting restores
-legacy reads while retaining extended tables and history.
-
-## Refresh and verification
-
-```mermaid
-flowchart LR
-    RUN["Refresh under one session lock"] --> CORE["Core datasets: validate + commit independently"]
-    RUN --> LEGACY["Validate + atomic legacy evidence commit"]
-    LEGACY --> CANDIDATE["Extended candidate + archived sources"]
-    CANDIDATE --> VALID["Offline revalidation"]
-    VALID --> TX["Atomic extended registry + snapshot pointers"]
-    VALID -->|"failure"| KEEP["Retain previous extended data"]
-    LEGACY -->|"later extended failure"| PRESERVE["Already committed legacy data preserved"]
-```
-
-A failed source invalidates its batch; source groups do not share a cross-dataset
-transaction. Historical snapshots remain available. The recorder never changes a
-VPN client, browser, or network configuration; connection changes are manual.
-
-```bash
-python scripts/run_tests.py
-npm --prefix frontend test
-npm --prefix frontend run format:check
-npm --prefix frontend run build
-```
-
-The backend runner uses disposable PostgreSQL or an explicitly configured test
-database. Fixture tests, live source associations, and actual VPN measurements
-are separate evidence. Current results and limits: [backend verification](docs/backend-v1-verification.md),
-[extended evidence verification](docs/evidence-v2-verification.md).
+Refresh downloads public datasets. Full setup, extended evidence, refresh and tests: [docs/running-locally.md](docs/running-locally.md).
 
 ## Sources and limits
 
-[IP2Location LITE](https://lite.ip2location.com/),
-[CAIDA RouteViews](https://www.caida.org/catalog/datasets/routeviews-prefix2as/),
-and [CAIDA AS Organizations](https://www.caida.org/catalog/datasets/as-organizations/)
-retain their own attribution and usage terms. See [legacy public evidence](docs/ip-evidence.md)
-and [extended sources and licenses](docs/public-evidence.md) for feed provenance,
-including X4B's upstream license chain. [Exit recorder documentation](docs/exit-recorder.md)
-covers private profiles, review, publication, and retry behavior.
+[IP2Location LITE](https://lite.ip2location.com/), [CAIDA RouteViews](https://www.caida.org/catalog/datasets/routeviews-prefix2as/) and [CAIDA AS Organizations](https://www.caida.org/catalog/datasets/as-organizations/) keep their own attribution and terms. Feed details and licenses: [legacy evidence](docs/ip-evidence.md), [extended sources](docs/public-evidence.md), [exit recorder](docs/exit-recorder.md).
 
-Records may overlap; source counts describe rows/networks, not unique addresses
-or market coverage. No complete commercial VPN coverage, measured detection
-accuracy, residential classification, or IPv6 lookup is claimed. No AI classifier
-is integrated. Local verification does not establish public deployment or remote
-CI success. Dataset licenses are independent of code; no code license is provided.
+No claim of complete VPN coverage, measured detection accuracy, residential proxy detection or IPv6 support. Dataset licenses are separate from the code. The code has no license yet.
